@@ -1,7 +1,11 @@
 """Monta a Tabela II a partir de outputs/protocolo/*.json.
 
-Agentes: média das 5 sementes, desvio entre sementes. Caso base, regras e MCP
+Agentes: média das 5 sementes, desvio entre sementes. Caso base, regras, MCP e SA
 (uma execução cada): média e desvio entre os 92 dias.
+
+SA* = recozimento simulado com previsão perfeita do dia (referência offline, ver
+scripts/protocolo/braco_sa.py); o "tempo de decisão" dele é o tempo de otimização
+do dia inteiro.
 
 Uso:  python scripts/protocolo/agregar.py
 """
@@ -35,6 +39,12 @@ def main():
         n = len(M["dias"])
         nome = f"MCP {M['modelo']}" + ("" if n == R["n_teste"] else f" ({n}/{R['n_teste']} dias)")
         cols[nome] = (media(M["dias"]), desvio(M["dias"]))
+    arq_sa = SAIDA_DIR / "sa.json"
+    if arq_sa.exists():
+        S = json.loads(arq_sa.read_text(encoding="utf-8"))
+        n = len(S["dias"])
+        nome = "SA*" + ("" if n == R["n_teste"] else f" ({n}/{R['n_teste']} dias)")
+        cols[nome] = (media(S["dias"]), desvio(S["dias"]))
 
     base = cols["Caso base"][0]["custo"]
 
@@ -57,6 +67,9 @@ def main():
     print("|---|" + "---|" * len(cols))
     for nome, fn in linhas:
         print(f"| {nome} | " + " | ".join(fn(c) for c in cols.values()) + " |")
+    if any(c.startswith("SA*") for c in cols):
+        print("\n* SA: otimização offline com previsão perfeita do dia; o tempo é o da busca"
+              " do dia inteiro, não o de uma decisão horária.")
 
 
 if __name__ == "__main__":
