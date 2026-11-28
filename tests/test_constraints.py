@@ -161,11 +161,19 @@ def test_transicao_soc_conserva_energia(execucoes):
 # ── R-TETO ────────────────────────────────────────────────────────────
 
 def test_consumo_respeita_teto(execucoes):
+    """`consumo_kw` fica no menor teto possível: `max(piso_nao_cortavel, teto_gerente)`.
+
+    O piso não-cortável (fixo + pivô em lock + bomba agendada + secador em
+    rescue) nunca pode ser trimado pelo teto do Gerente — se ele já superar o
+    teto escolhido, o teto é fisicamente inatingível e o consumo não pode cair
+    abaixo do piso (ver `environment.py`, cálculo de `piso_nao_cortavel`).
+    """
     for nome, i, _, hist in execucoes:
         for h in hist:
             teto = TETOS_KW[h["a_ger"]]
-            assert h["consumo_kw"] <= teto + EPS, \
-                f"Consumo acima do teto em {nome} dia {i} hora {h['hora']}"
+            piso = max(teto, h["piso_nao_cortavel"])
+            assert h["consumo_kw"] <= piso + EPS, \
+                f"Consumo acima do teto/piso físico em {nome} dia {i} hora {h['hora']}"
 
 
 # ── R-THROUGHPUT ──────────────────────────────────────────────────────

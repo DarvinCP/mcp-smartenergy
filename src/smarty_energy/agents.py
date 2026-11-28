@@ -450,6 +450,15 @@ class IQLSystem:
         não o mês inteiro — assim a política escolhida não é a que melhor se
         ajusta ao MESMO conjunto em que os resultados serão reportados
         (evita o viés otimista de "selecionar no conjunto de teste").
+
+        Cada chamada reescala a curva de ε assumindo uma leva nova de
+        `epsilon_inicial` até `epsilon_final` — por isso também reseta o ε
+        atual dos agentes para `epsilon_inicial` aqui. Sem isso, uma segunda
+        chamada (o fluxo "treinar mais" do loop LLM-as-a-judge, que reusa as
+        Q-tables de propósito) herdaria o ε já no piso da leva anterior: a
+        curva nova seria aplicada sobre um valor que já está no mínimo e
+        ficaria presa lá o treino inteiro — episódios "extras" que na prática
+        não exploram nada.
         """
         from .config import ajustar_decay
         from .training import treinar as treinar_loop
@@ -460,6 +469,7 @@ class IQLSystem:
             cfg = ajustar_decay(self.cfg, self.n_episodios)
             for ag in self.agentes.values():
                 ag.eps_decay = cfg["epsilon_decay"]
+                ag.epsilon   = cfg["epsilon_inicial"]
         # Held-out de seleção: 1 a cada 3 dias (treina em todos, seleciona nestes).
         dias_selecao = dias[::3] if len(dias) >= 6 else dias
         hist = treinar_loop(dias, tarifa_24h, self.agentes, cfg,

@@ -226,8 +226,23 @@ class FazendaEnergyEnv:
         p_sec     = p_sec_pot
         self.secador_kwh_ac += p_sec
 
-        consumo       = min(fixo + (0 if c_pivo else pivo_nom) + (0 if c_bomba else cap_nom) + p_sec, teto)
-        teto_excedido = consumo >= teto * 0.99
+        # Piso físico: soma de tudo que NÃO é cortável nesta hora — fixo
+        # (sede+silo, nunca cortável) + qualquer carga que uma restrição HARD
+        # já forçou ON (pivô em lock, bomba na hora agendada, secador, que
+        # roda sempre). O teto do Gerente não pode reduzir consumo abaixo disso;
+        # sem esse piso, um teto conservador escolhido numa hora com fundo
+        # fixo/lock alto "sumiria" com a diferença — o balanço de
+        # energia/custo usaria um `consumo_kw` menor que a soma real das
+        # cargas, sem nenhum corte correspondente em `kwh_cortado`.
+        piso_nao_cortavel = (
+            fixo
+            + (pivo_nom if pivo_em_lock else 0.0)
+            + (cap_nom  if not c_bomba  else 0.0)
+            + p_sec_pot
+        )
+        consumo_desejado = fixo + (0 if c_pivo else pivo_nom) + (0 if c_bomba else cap_nom) + p_sec
+        consumo       = max(piso_nao_cortavel, min(consumo_desejado, teto))
+        teto_excedido = consumo_desejado >= teto * 0.99
         corte_producao = c_bomba or c_pivo or c_sec
 
         # kWh nominais cortados nesta hora (produção perdida)
@@ -481,6 +496,7 @@ class FazendaEnergyEnv:
             "sede_eco"      : sede_eco_ativo,
             "pivo_em_lock"  : pivo_em_lock,
             "kwh_cortado"   : kwh_cortado,
+            "piso_nao_cortavel": piso_nao_cortavel,
             # Estado financeiro e progresso de metas
             "stress"            : stress_lvl,
             "saldo_creditos_kwh": float(self.fin.saldo_creditos),
