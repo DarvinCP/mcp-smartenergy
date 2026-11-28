@@ -1,9 +1,12 @@
 """Loop do LLM-as-a-judge, reutilizável pelo CLI (`judge.py`) e pelo dashboard.
 
 O juiz é um CLIENTE MCP agêntico: conecta ao servidor (`server.py`), expõe
-todas as ferramentas ao modelo servido pelo Ollama (API compatível com OpenAI)
-e deixa o modelo orquestrar as chamadas — treinar, avaliar e auditar a política
-IQL — emitindo ao final um veredito em linguagem natural.
+todas as ferramentas ao modelo (API da OpenAI por padrão; qualquer endpoint
+compatível, como o Ollama, via JUDGE_BASE_URL) e deixa o modelo orquestrar as
+chamadas — treinar, avaliar e auditar a política IQL — emitindo ao final um
+veredito em linguagem natural.
+
+Uso padrão: basta ter OPENAI_API_KEY no .env.
 
 Eventos são reportados via callback `on_event(dict)`, o que permite tanto
 imprimir no stderr (CLI) quanto renderizar ao vivo no Streamlit.
@@ -16,14 +19,26 @@ import json
 import os
 from typing import Callable
 
+from dotenv import load_dotenv
 from openai import OpenAI
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "ollama")
-DEFAULT_MODEL = os.getenv("JUDGE_MODEL", "qwen3:30b")
+load_dotenv()  # o .env na raiz do repo (OPENAI_API_KEY, JUDGE_MODEL, ...)
+
+# Padrão: API da OpenAI. Para usar o Ollama local, defina
+# JUDGE_BASE_URL=http://127.0.0.1:11434/v1 e JUDGE_MODEL=qwen3:30b.
+JUDGE_BASE_URL = (os.getenv("JUDGE_BASE_URL") or os.getenv("OLLAMA_BASE_URL")
+                  or "https://api.openai.com/v1")
+DEFAULT_MODEL = os.getenv("JUDGE_MODEL", "gpt-5.6-luna")
+# Modelos GPT-5 só aceitam a temperatura padrão: só enviamos se for definida.
+JUDGE_TEMPERATURE = os.getenv("JUDGE_TEMPERATURE")
+# O gpt-5.6-luna só aceita tools em /chat/completions com reasoning_effort="none".
+# Modelos sem raciocínio (gpt-4o, Ollama) rejeitam o campo: defina JUDGE_REASONING_EFFORT=
+# (vazio) para não enviá-lo.
+JUDGE_REASONING_EFFORT = os.getenv(
+    "JUDGE_REASONING_EFFORT", "none" if "api.openai.com" in JUDGE_BASE_URL else "")
 MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://127.0.0.1:8000/mcp")
 DEFAULT_MAX_STEPS = int(os.getenv("JUDGE_MAX_STEPS", "16"))
 
@@ -58,6 +73,20 @@ GOAL_DEFAULT = (
 )
 
 
+def _cliente(base_url: str) -> OpenAI:
+    """Cliente OpenAI-compatível. A chave da OpenAI só é usada contra a OpenAI."""
+    chave = os.getenv("JUDGE_API_KEY")
+    if not chave:
+        if "api.openai.com" in base_url:
+            chave = os.getenv("OPENAI_API_KEY", "")
+        else:
+            chave = os.getenv("OLLAMA_API_KEY", "ollama")   # Ollama ignora o valor
+    if not chave.strip():
+        raise RuntimeError("OPENAI_API_KEY não definida — coloque a chave no .env "
+                           "(OPENAI_API_KEY=sk-...) e reinicie.")
+    return OpenAI(base_url=base_url, api_key=chave)
+
+
 def _mcp_tools_to_openai(tool_list) -> list[dict]:
     """Converte o schema das tools MCP para o formato de function-calling do modelo."""
     tools = []
@@ -89,7 +118,7 @@ async def run_judge(
     *,
     model: str = DEFAULT_MODEL,
     max_steps: int = DEFAULT_MAX_STEPS,
-    base_url: str = OLLAMA_BASE_URL,
+    base_url: str = JUDGE_BASE_URL,
     server_url: str = MCP_SERVER_URL,
 ) -> str | None:
     """Executa o loop agêntico. Retorna o texto do veredito (ou None se
@@ -103,11 +132,14 @@ async def run_judge(
       {"tipo": "limite", "ultima_msg": str}
     """
     emit = on_event or (lambda e: None)
-    client = OpenAI(base_url=base_url, api_key=OLLAMA_API_KEY)
+    client = _cliente(base_url)
 
     def _chat(messages: list[dict], tools: list[dict]):
+        extra = {"temperature": float(JUDGE_TEMPERATURE)} if JUDGE_TEMPERATURE else {}
+        if JUDGE_REASONING_EFFORT:
+            extra["reasoning_effort"] = JUDGE_REASONING_EFFORT
         resp = client.chat.completions.create(
-            model=model, messages=messages, tools=tools, temperature=0.2,
+            model=model, messages=messages, tools=tools, **extra,
         )
         return resp.choices[0].message
 
@@ -172,13 +204,15 @@ def run_judge_sync(user_goal: str, on_event: Callable[[dict], None] | None = Non
     return asyncio.run(run_judge(user_goal, on_event, **kwargs))
 
 
-def ollama_disponivel(base_url: str = OLLAMA_BASE_URL, model: str = DEFAULT_MODEL) -> tuple[bool, str]:
-    """(ok, detalhe): verifica se o Ollama responde e se o modelo existe."""
+def judge_disponivel(base_url: str = JUDGE_BASE_URL, model: str = DEFAULT_MODEL) -> tuple[bool, str]:
+    """(ok, detalhe): verifica se a API responde com a chave e se o modelo existe."""
     try:
-        client = OpenAI(base_url=base_url, api_key=OLLAMA_API_KEY)
-        ids = [m.id for m in client.models.list().data]
+        ids = [m.id for m in _cliente(base_url).models.list().data]
     except Exception as e:  # noqa: BLE001
-        return False, f"Ollama inacessível em {base_url}: {e}"
-    if model not in ids:
-        return False, f"Modelo '{model}' não encontrado no Ollama (disponíveis: {ids})"
-    return True, f"Ollama ok — modelo {model} disponível"
+        return False, f"API do juiz inacessível em {base_url}: {e}"
+    # Alguns provedores prefixam o id (ex.: "models/<nome>").
+    if model not in ids and f"models/{model}" not in ids:
+        parecidos = [i for i in ids if model.split("-")[0] in i][:15] or ids[:15]
+        return False, (f"Modelo '{model}' não encontrado em {base_url}. "
+                       f"Ajuste JUDGE_MODEL no .env. Parecidos: {parecidos}")
+    return True, f"Juiz ok — modelo {model} disponível em {base_url}"

@@ -17,5 +17,13 @@ click>=8.0,<8.3     # evita incompatibilidade do CLI do Streamlit com Click 8.4+
 # Testes
 pytest>=8.0
 
-# Opcional — só para o braço "LLM-direto" do benchmark (llm_policy.py).
-# anthropic>=0.40
+# Opcional — braço "LLM-direto" do benchmark (llm_policy.py) e o chatbot do
+# dashboard (mcp/dashboard/pages/5_Chatbot.py).
+# - openai: backend padrão do chatbot, API da OpenAI. Requer OPENAI_API_KEY
+#   no .env.
+# - anthropic: backend alternativo do chatbot (pago por token) e do
+#   llm_policy.py. Requer ANTHROPIC_API_KEY no .env.
+# A página do chatbot pede a chave correspondente na sidebar se a env var
+# não estiver setada.
+openai>=1.0
+anthropic>=0.40

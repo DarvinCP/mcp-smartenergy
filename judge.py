@@ -1,4 +1,4 @@
-"""LLM-as-a-judge local usando Qwen3 (via Ollama, em GPU) sobre o servidor MCP.
+"""LLM-as-a-judge (GPT-5 via API da OpenAI por padrão) sobre o servidor MCP.
 
 CLI fino sobre `smarty_energy.mcp.judge_core` — a mesma implementação usada
 pela página "LLM-juiz" do dashboard Streamlit. O juiz é um CLIENTE MCP
@@ -9,8 +9,9 @@ natural.
 
 Pré-requisitos
 --------------
-1. Ollama rodando (em GPU) com o modelo `qwen3:30b`.
-   Expõe uma API compatível com OpenAI em `http://127.0.0.1:11434/v1`.
+1. `OPENAI_API_KEY=sk-...` no `.env` da raiz (é só isso para o padrão).
+   Para usar o Ollama local no lugar: JUDGE_BASE_URL=http://127.0.0.1:11434/v1
+   e JUDGE_MODEL=qwen3:30b.
 2. Servidor MCP rodando à parte:   `python server.py`
 
 Uso
@@ -20,9 +21,11 @@ Uso
 
 Variáveis de ambiente (todas opcionais)
 --------------------------------------
-    OLLAMA_BASE_URL  (default http://127.0.0.1:11434/v1)  — base_url do client OpenAI
-    OLLAMA_API_KEY   (default ollama)                     — chave dummy exigida pelo SDK
-    JUDGE_MODEL      (default qwen3:30b)
+    OPENAI_API_KEY   (obrigatória no padrão OpenAI)       — chave da API
+    JUDGE_MODEL      (default gpt-5.6-luna)               — nome do modelo
+    JUDGE_BASE_URL   (default https://api.openai.com/v1)  — endpoint OpenAI-compatível
+    JUDGE_API_KEY    (opcional)                           — chave só do juiz, se diferente
+    JUDGE_TEMPERATURE (opcional)                          — só enviada se definida
     MCP_SERVER_URL   (default http://127.0.0.1:8000/mcp)
     JUDGE_MAX_STEPS  (default 16)  — nº máximo de rodadas de tool-call
     JUDGE_MAX_TOOL_CHARS (default 6000) — truncagem de payloads de tool
@@ -38,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 
 from smarty_energy.mcp.judge_core import (
     GOAL_DEFAULT,
-    OLLAMA_BASE_URL,
+    JUDGE_BASE_URL,
     run_judge_sync,
 )
 
@@ -46,7 +49,7 @@ from smarty_energy.mcp.judge_core import (
 def _on_event(e: dict) -> None:
     if e["tipo"] == "inicio":
         print(f"[judge] {e['n_tools']} ferramentas MCP disponíveis; "
-              f"modelo={e['model']} @ {OLLAMA_BASE_URL}\n", file=sys.stderr)
+              f"modelo={e['model']} @ {JUDGE_BASE_URL}\n", file=sys.stderr)
     elif e["tipo"] == "tool_call":
         print(f"[judge] passo {e['passo']}: chamando "
               f"{e['nome']}({json.dumps(e['args'], ensure_ascii=False)})", file=sys.stderr)

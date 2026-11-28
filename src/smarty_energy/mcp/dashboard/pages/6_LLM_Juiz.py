@@ -1,8 +1,8 @@
-"""Página do LLM-juiz — roda o loop agêntico (Ollama ↔ tools MCP) ao vivo.
+"""Página do LLM-juiz — roda o loop agêntico (LLM ↔ tools MCP) ao vivo.
 
 O dashboard continua sendo um cliente MCP puro: o juiz roda AQUI (no processo
 do Streamlit), chamando as mesmas ferramentas do servidor que as outras
-páginas usam. O modelo (Qwen3 via Ollama) decide quais tools chamar; cada
+páginas usam. O modelo (JUDGE_MODEL, via API da OpenAI) decide quais tools chamar; cada
 passo é renderizado em tempo real.
 """
 
@@ -21,14 +21,13 @@ from smarty_energy.mcp.judge_core import (
     DEFAULT_MAX_STEPS,
     DEFAULT_MODEL,
     GOAL_DEFAULT,
-    OLLAMA_BASE_URL,
-    ollama_disponivel,
+    judge_disponivel,
     run_judge_sync,
 )
 
 st.title("LLM-juiz")
 st.caption(
-    "O modelo (via Ollama) audita a política IQL chamando as ferramentas do "
+    "O modelo audita a política IQL chamando as ferramentas do "
     "servidor MCP por conta própria: treina, avalia, compara e emite um veredito. "
     "Cada chamada de ferramenta aparece abaixo em tempo real."
 )
@@ -40,14 +39,15 @@ ss = st.session_state
 ss.setdefault("judge_historico", [])   # lista de execuções: {"goal", "eventos", "veredito"}
 ss.setdefault("judge_rodando", False)
 
-# ── Pré-requisito: Ollama ──────────────────────────────────────────────────
+# ── Pré-requisito: chave da API e modelo ───────────────────────────────────
 
-ok, detalhe = ollama_disponivel()
+ok, detalhe = judge_disponivel()
 (st.success if ok else st.error)(detalhe)
 if not ok:
     st.info(
-        "Suba o Ollama com o modelo do juiz antes de usar esta página, ex.: "
-        "`ollama run qwen3:30b` (ou ajuste as variáveis OLLAMA_BASE_URL / JUDGE_MODEL)."
+        "Coloque `OPENAI_API_KEY=sk-...` no `.env` da raiz do repo e reinicie o "
+        "dashboard. Para trocar de modelo, defina `JUDGE_MODEL`; para usar o Ollama "
+        "local, `JUDGE_BASE_URL=http://127.0.0.1:11434/v1`."
     )
     st.stop()
 
