@@ -29,7 +29,7 @@ from smarty_energy.llm_policy import SYSTEM_PROMPT, PoliticaLLM, RespostaDecisor
 N_DIAS = int(sys.argv[1]) if len(sys.argv) > 1 else 92
 MODELO = sys.argv[2] if len(sys.argv) > 2 else "gpt-5.4-mini"
 
-client = openai.OpenAI(api_key=dotenv_values(ROOT / ".env")["OPENAI_API_KEY"], timeout=60)
+client = openai.OpenAI(base_url="http://localhost:8001/v1", api_key="vllm", timeout=120)
 
 # Loop de eventos dedicado: mantém a sessão MCP aberta entre as decisões.
 loop = asyncio.new_event_loop()
