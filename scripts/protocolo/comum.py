@@ -1,15 +1,16 @@
 """Partes comuns do protocolo de avaliação (Tabela II).
 
 Dados: FEMS FAZ-002, ano de 2025. Treino = jan–set (273 dias); teste = out–dez (92 dias).
-Métricas por dia: custo, irrigação atendida, importação na ponta, exportação, geração
-própria usada no local, energia não suprida pelo teto, horas com SOC baixo e tempo de decisão.
+Saída: PROTOCOLO_SAIDA_DIR (padrão outputs/protocolo).
 """
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-SAIDA_DIR = ROOT / "outputs" / "protocolo"
+_saida = Path(os.getenv("PROTOCOLO_SAIDA_DIR", "outputs/protocolo"))
+SAIDA_DIR = _saida if _saida.is_absolute() else ROOT / _saida
 
 import pandas as pd
 
@@ -19,6 +20,10 @@ from smarty_energy.metrics import metricas_dia
 MESES_TESTE = (10, 11, 12)
 MAQUINAS = ("pivo_kw_consumido", "captacao_kw_consumido", "sede_kw_consumido",
             "silo_kw_consumido", "secador_kw_consumido")
+
+
+def nome_arquivo(s: str) -> str:
+    return s.replace("/", "_").replace(":", "_")
 
 
 def carregar_split():
@@ -33,9 +38,8 @@ def carregar_split():
 
 
 def metricas(hist, tarifa, t_decisao_s):
-    """Métricas de um dia simulado (24 passos de `env.historico`)."""
+    """Métricas de um dia simulado (24 passos de env.historico)."""
     m = metricas_dia(hist)
-    # Demanda bruta das máquinas menos o que o teto deixou consumir.
     nao_suprida = sum(max(0.0, sum(h[k] for k in MAQUINAS) - h["consumo_kw"]) for h in hist)
     return {
         "custo": m["custo_total_r"],

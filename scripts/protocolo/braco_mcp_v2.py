@@ -1,0 +1,107 @@
+"""Braço MCP v2: mesmas tools do braco_mcp, com estado_atual enriquecido e prompt com as regras.
+
+Previsão do resto do dia = média horária dos 7 dias anteriores (sem olhar o futuro real).
+Uso: python scripts/protocolo/braco_mcp_v2.py [n_dias=92] [modelo]
+Saída: PROTOCOLO_SAIDA_DIR/mcp_v2_<modelo>.json
+"""
+import json
+import os
+import sys
+import time
+
+N_DIAS = int(sys.argv[1]) if len(sys.argv) > 1 else 92
+MODELO = sys.argv[2] if len(sys.argv) > 2 else os.getenv("MCP_LLM_MODEL", "gpt-5.4-mini")
+sys.argv = ["x", str(N_DIAS), MODELO]
+import braco_mcp  # sessão MCP + cliente (reaproveitados)
+import numpy as np
+
+from comum import SAIDA_DIR, carregar_split, metricas, nome_arquivo
+from smarty_energy import mcp_server
+from smarty_energy.config import BOMBA_HORAS_ON, CONFIG
+from smarty_energy.environment import FazendaEnergyEnv
+from smarty_energy.llm_policy import PoliticaLLM
+
+PROMPT_V2 = """Você controla a energia de uma fazenda, hora a hora, para MINIMIZAR o custo de energia comprada da rede.
+Regras do sistema (siga à risca):
+- PIVÔ de irrigação (8 kW): precisa rodar 8 horas SEGUIDAS, uma vez por dia. Em a_cons, o bit 1 CORTA o pivô.
+  Se você NÃO marcar o bit 1 numa hora em que o pivô ainda não irrigou hoje, o ciclo de 8 h COMEÇA nessa hora e não para.
+  Se não começar até a última hora possível, o sistema força o início. O melhor é rodá-lo quando houver geração própria
+  sobrando (sol), e não de madrugada nem no horário de ponta, quando ele importa energia da rede.
+- Bomba e secador seguem cronograma fixo: os bits 2 e 4 de a_cons não mudam nada. Use a_cons = 0 ou 1.
+- a_ger (teto) não corta cargas obrigatórias; use a_ger = 2.
+- Bateria (a_arm): 0 = carregar com o excedente de geração, 1 = manter, 2/3/4 = descarregar 25/50/100% do déficit da hora,
+  5 = carregar da rede (só compensa com tarifa baixa e se a energia for usada na ponta). Há perdas (~13% ida e volta),
+  limite de energia movimentada por dia e SOC mínimo de 15%. Energia guardada vale mais na ponta (18h-20h, tarifa ~1,10)
+  do que fora dela (~0,68). Excedente não guardado é exportado e vale menos que a energia comprada.
+Leia o estado com estado_atual (inclui previsão do resto do dia e suas decisões anteriores hoje) e então chame decidir_controle."""
+
+
+def perfil(dias_prev):
+    g = np.mean([d["solar_kw"].values + d["eolico_kw"].values for d in dias_prev], axis=0)
+    c = np.mean([d["sede_kw"].values + d["silo_kw"].values + d["secador_kw"].values for d in dias_prev], axis=0)
+    return g, c
+
+
+def estado_rico(env, est, dia, tarifa, prev, historico):
+    h = est["hora"]
+    r = dia.iloc[h]
+    bomba = CONFIG["bomba_cap_nominal_kw"] if h in BOMBA_HORAS_ON else 0.0
+    g_prev, c_prev = perfil(prev)
+    thr = env.battery.throughput_remaining_kwh
+    thr = thr() if callable(thr) else thr
+    return {
+        "hora": h,
+        "tarifa_agora": round(float(tarifa[h]), 3),
+        "geracao_agora_kw": round(float(r["solar_kw"] + r["eolico_kw"]), 1),
+        "carga_obrigatoria_agora_kw": round(float(r["sede_kw"] + r["silo_kw"] + r["secador_kw"]) + bomba, 1),
+        "bateria": {"soc_pct": round(est["soc"], 1), "capacidade_kwh": CONFIG["bateria_cap_kwh"],
+                    "pode_movimentar_hoje_kwh": round(float(thr), 1), "soc_min_pct": CONFIG["soc_min_pct"]},
+        "pivo": {"ja_iniciou_hoje": bool(env.pivo_ativado_hoje), "horas_restantes_do_ciclo": int(env.pivo_lock),
+                 "ultima_hora_para_iniciar": 24 - CONFIG["pivo_horas_alvo"], "potencia_kw": CONFIG["pivo_nominal_kw"]},
+        "previsao_proximas_horas": [
+            {"h": k, "geracao_kw": round(float(g_prev[k]), 1),
+             "carga_obrig_kw": round(float(c_prev[k] + (CONFIG["bomba_cap_nominal_kw"] if k in BOMBA_HORAS_ON else 0)), 1),
+             "tarifa": round(float(tarifa[k]), 2)} for k in range(h + 1, 24)],
+        "suas_decisoes_hoje": historico[-12:],
+    }
+
+
+def main():
+    braco_mcp.SYSTEM_PROMPT = PROMPT_V2   # o decisor monta as mensagens a partir dele
+    treino, teste, tarifa = carregar_split()
+    todos = treino + teste
+    pol = PoliticaLLM(lambda est: braco_mcp.asyncio.run_coroutine_threadsafe(
+        braco_mcp._decidir_async(), braco_mcp.loop).result(braco_mcp.TIMEOUT + 30))
+    soc = CONFIG["soc_inicial_pct"]
+    SAIDA_DIR.mkdir(parents=True, exist_ok=True)
+    saida = SAIDA_DIR / f"mcp_v2_{nome_arquivo(MODELO)}.json"
+    out = {"modelo": MODELO, "versao": "v2", "base_url": braco_mcp.BASE_URL, "dias": []}
+    for i, dia in enumerate(teste[:N_DIAS]):
+        idx = len(treino) + i
+        prev = todos[idx - 7:idx]
+        env = FazendaEnergyEnv(dia, tarifa, CONFIG)
+        est = env.reset(soc_inicial=soc)
+        hist_dec, n0, t0 = [], len(pol.eventos), time.time()
+        for _ in range(24):
+            mcp_server.definir_estado(estado_rico(env, est, dia, tarifa, prev, hist_dec))
+            a = pol.agir(est)
+            est, _, _, info = env.step(*a)
+            hist_dec.append(f"{info.get('hora', len(hist_dec))}h: a_arm={a[0]} a_cons={a[1]} "
+                            f"-> importou {info['importacao']:.1f} kWh, exportou {info['exportacao']:.1f} kWh")
+        H = env.historico
+        soc = H[-1]["soc"]
+        ev = pol.eventos[n0:]
+        on = [h["hora"] for h in H if h["pivo_kw_consumido"] > 1e-6]
+        out["dias"].append({**metricas(H, tarifa, sum(e.latencia_ms for e in ev) / 1000),
+                            "pivo": f"{on[0]}-{on[-1]}h" if on else "-",
+                            "fallbacks": sum(1 for e in ev if e.fallback),
+                            "tokens_in": sum(e.tokens_in for e in ev), "tokens_out": sum(e.tokens_out for e in ev)})
+        out["resumo_operacional"] = pol.resumo_operacional()
+        saida.write_text(json.dumps(out), encoding="utf-8")   # parcial a cada dia
+        d = out["dias"][-1]
+        print(f"dia {i+1}: R${d['custo']:.2f} pivo {d['pivo']} fallbacks={d['fallbacks']} ({time.time()-t0:.0f}s)", flush=True)
+    print("operacional:", json.dumps(pol.resumo_operacional()), flush=True)
+
+
+if __name__ == "__main__":
+    main()

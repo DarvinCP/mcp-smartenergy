@@ -1,21 +1,24 @@
 """Braço "LLM via MCP" no protocolo da Tabela II.
 
-Um LLM da OpenAI decide as ações de cada hora lendo o estado e decidindo pelas tools
-MCP do servidor de benchmark (`smarty_energy.mcp_server`: estado_atual / decidir_controle),
-com servidor e cliente no mesmo processo. Usa o harness do projeto (PoliticaLLM +
-evaluation.rodar_llm), com fallback heurístico contado em caso de erro.
+Um LLM (qualquer endpoint compatível com a API da OpenAI) decide as ações de cada hora
+lendo o estado e decidindo pelas tools MCP do servidor de benchmark (estado_atual /
+decidir_controle), com servidor e cliente no mesmo processo. Usa o harness do projeto
+(PoliticaLLM + evaluation.rodar_llm), com fallback heurístico contado em caso de erro.
 
-Uso:  python scripts/protocolo/braco_mcp.py [n_dias=92] [modelo=gpt-5.4-mini]
-Requer OPENAI_API_KEY no .env. Saída: outputs/protocolo/mcp_<modelo>.json
+Uso:  python scripts/protocolo/braco_mcp.py [n_dias=92] [modelo]
+Variáveis: MCP_LLM_BASE_URL, MCP_LLM_MODEL, MCP_LLM_API_KEY, MCP_LLM_TIMEOUT,
+           MCP_LLM_NO_THINK=1 (desliga o modo de raciocínio do Qwen3 no vLLM)
+Saída: PROTOCOLO_SAIDA_DIR/mcp_<modelo>.json
 """
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
 from contextlib import AsyncExitStack
 
-from comum import ROOT, SAIDA_DIR, carregar_split, metricas
+from comum import ROOT, SAIDA_DIR, carregar_split, metricas, nome_arquivo
 
 import openai
 from dotenv import dotenv_values
@@ -27,9 +30,12 @@ from smarty_energy.evaluation import rodar_llm
 from smarty_energy.llm_policy import SYSTEM_PROMPT, PoliticaLLM, RespostaDecisor
 
 N_DIAS = int(sys.argv[1]) if len(sys.argv) > 1 else 92
-MODELO = sys.argv[2] if len(sys.argv) > 2 else "gpt-5.4-mini"
-
-client = openai.OpenAI(api_key=dotenv_values(ROOT / ".env")["OPENAI_API_KEY"], timeout=60)
+MODELO = sys.argv[2] if len(sys.argv) > 2 else os.getenv("MCP_LLM_MODEL", "gpt-5.4-mini")
+BASE_URL = os.getenv("MCP_LLM_BASE_URL", "https://api.openai.com/v1")
+CHAVE = os.getenv("MCP_LLM_API_KEY") or dotenv_values(ROOT / ".env").get("OPENAI_API_KEY") or "local"
+TIMEOUT = float(os.getenv("MCP_LLM_TIMEOUT", "300"))
+EXTRA = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}} if os.getenv("MCP_LLM_NO_THINK") == "1" else {}
+client = openai.OpenAI(base_url=BASE_URL, api_key=CHAVE, timeout=TIMEOUT)
 
 # Loop de eventos dedicado: mantém a sessão MCP aberta entre as decisões.
 loop = asyncio.new_event_loop()
@@ -50,7 +56,7 @@ async def _abrir():
         "parameters": t.inputSchema or {"type": "object", "properties": {}}}} for t in lista]
 
 
-asyncio.run_coroutine_threadsafe(_abrir(), loop).result(30)
+asyncio.run_coroutine_threadsafe(_abrir(), loop).result(60)
 
 
 async def _decidir_async() -> RespostaDecisor:
@@ -60,15 +66,22 @@ async def _decidir_async() -> RespostaDecisor:
     tin = tout = 0
     for _ in range(4):
         resp = await asyncio.to_thread(
-            client.chat.completions.create, model=MODELO, messages=msgs, tools=_tools)
+            client.chat.completions.create, model=MODELO, messages=msgs, tools=_tools, **EXTRA)
         if resp.usage:
-            tin += resp.usage.prompt_tokens
-            tout += resp.usage.completion_tokens
+            tin += resp.usage.prompt_tokens or 0
+            tout += resp.usage.completion_tokens or 0
         msg = resp.choices[0].message
-        msgs.append(msg.model_dump(exclude_none=True))
-        if not msg.tool_calls:
+        calls = msg.tool_calls or []
+        assistente = {"role": "assistant", "content": msg.content or ""}
+        if calls:
+            assistente["tool_calls"] = [
+                {"id": c.id, "type": "function",
+                 "function": {"name": c.function.name, "arguments": c.function.arguments}}
+                for c in calls]
+        msgs.append(assistente)
+        if not calls:
             return RespostaDecisor(acoes=None, tokens_in=tin, tokens_out=tout, erro="sem_tool_call")
-        for tc in msg.tool_calls:
+        for tc in calls:
             try:
                 args = json.loads(tc.function.arguments or "{}")
                 r = await _sessao.call_tool(tc.function.name, arguments=args)
@@ -87,7 +100,7 @@ async def _decidir_async() -> RespostaDecisor:
 
 def decisor(est):
     mcp_server.definir_estado(est)
-    return asyncio.run_coroutine_threadsafe(_decidir_async(), loop).result(120)
+    return asyncio.run_coroutine_threadsafe(_decidir_async(), loop).result(TIMEOUT + 30)
 
 
 def main():
@@ -96,23 +109,25 @@ def main():
     pol = PoliticaLLM(decisor)
     soc = CONFIG["soc_inicial_pct"]
     SAIDA_DIR.mkdir(parents=True, exist_ok=True)
-    saida = SAIDA_DIR / f"mcp_{MODELO}.json"
-    out = {"modelo": MODELO, "n_dias": len(dias), "dias": []}
+    saida = SAIDA_DIR / f"mcp_{nome_arquivo(MODELO)}.json"
+    out = {"modelo": MODELO, "versao": "v1", "base_url": BASE_URL, "n_dias": len(dias), "dias": []}
     for i, dia in enumerate(dias):
         n0 = len(pol.eventos)
         t0 = time.time()
         hist = rodar_llm(dia, tarifa, pol, soc)
         ev = pol.eventos[n0:]
         soc = hist[-1]["soc"]
+        on = [h["hora"] for h in hist if h["pivo_kw_consumido"] > 1e-6]
         m = metricas(hist, tarifa, sum(e.latencia_ms for e in ev) / 1000)
         out["dias"].append({**m,
+                            "pivo": f"{on[0]}-{on[-1]}h" if on else "-",
                             "fallbacks": sum(1 for e in ev if e.fallback),
                             "tokens_in": sum(e.tokens_in for e in ev),
                             "tokens_out": sum(e.tokens_out for e in ev)})
         out["resumo_operacional"] = pol.resumo_operacional()
         saida.write_text(json.dumps(out), encoding="utf-8")   # parcial a cada dia
-        print(f"dia {i+1}/{len(dias)}: R${m['custo']:.2f}  fallbacks={out['dias'][-1]['fallbacks']}  "
-              f"({time.time()-t0:.0f}s)", flush=True)
+        print(f"dia {i+1}/{len(dias)}: R${m['custo']:.2f}  pivo {out['dias'][-1]['pivo']}  "
+              f"fallbacks={out['dias'][-1]['fallbacks']}  ({time.time()-t0:.0f}s)", flush=True)
     print("operacional:", json.dumps(pol.resumo_operacional()), flush=True)
 
 
