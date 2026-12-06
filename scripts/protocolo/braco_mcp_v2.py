@@ -1,6 +1,7 @@
 """Braço MCP v2: mesmas tools do braco_mcp, com estado_atual enriquecido e prompt com as regras.
 
-Previsão do resto do dia = média horária dos 7 dias anteriores (sem olhar o futuro real).
+Previsão do resto do dia = média horária dos 7 dias anteriores no calendário, por data (sem olhar o futuro real).
+Split em blocos (carregar_split_val), SOC reinicia por bloco; saída mcp_v2_blocos_<modelo>.json.
 Uso: python scripts/protocolo/braco_mcp_v2.py [n_dias=92] [modelo]
 Saída: PROTOCOLO_SAIDA_DIR/mcp_v2_<modelo>.json
 """
@@ -15,7 +16,9 @@ sys.argv = ["x", str(N_DIAS), MODELO]
 import braco_mcp  # sessão MCP + cliente (reaproveitados)
 import numpy as np
 
-from comum import SAIDA_DIR, carregar_split, metricas, nome_arquivo
+import pandas as pd
+
+from comum import SAIDA_DIR, carregar_split_val, metricas, nome_arquivo
 from smarty_energy import mcp_server
 from smarty_energy.blocos import soc_inicial_do_dia
 from smarty_energy.config import BOMBA_HORAS_ON, CONFIG
@@ -67,19 +70,36 @@ def estado_rico(env, est, dia, tarifa, prev, historico):
     }
 
 
+def data_do_dia(d):
+    return pd.Timestamp(d["data"].iloc[0]).normalize()
+
+
+def historico_por_data(dia, todos_ordenados, n=7):
+    """Os `n` dias reais imediatamente anteriores a `dia` no calendário (nunca o futuro).
+
+    Com o split em blocos, `treino + teste` está intercalado no calendário; fatiar a lista
+    pelo índice vazaria dias futuros. Aqui a seleção é por data e o assert garante a ordem.
+    """
+    d0 = data_do_dia(dia)
+    prev = [d for d in todos_ordenados if data_do_dia(d) < d0][-n:]
+    assert len(prev) == n, f"menos de {n} dias anteriores a {d0.date()}"
+    assert all(data_do_dia(d) < d0 for d in prev), f"fonte de previsão não precede {d0.date()}"
+    return prev
+
+
 def main():
     braco_mcp.SYSTEM_PROMPT = PROMPT_V2   # o decisor monta as mensagens a partir dele
-    treino, teste, tarifa = carregar_split()
-    todos = treino + teste
+    treino, val, teste, tarifa = carregar_split_val()
+    todos = sorted(treino + val + teste, key=data_do_dia)
+    teste = sorted(teste, key=data_do_dia)   # blocos em ordem de calendário
     pol = PoliticaLLM(lambda est: braco_mcp.asyncio.run_coroutine_threadsafe(
         braco_mcp._decidir_async(), braco_mcp.loop).result(braco_mcp.TIMEOUT + 30))
     soc = CONFIG["soc_inicial_pct"]
     SAIDA_DIR.mkdir(parents=True, exist_ok=True)
-    saida = SAIDA_DIR / f"mcp_v2_{nome_arquivo(MODELO)}.json"
+    saida = SAIDA_DIR / f"mcp_v2_blocos_{nome_arquivo(MODELO)}.json"
     out = {"modelo": MODELO, "versao": "v2", "base_url": braco_mcp.BASE_URL, "dias": []}
     for i, dia in enumerate(teste[:N_DIAS]):
-        idx = len(treino) + i
-        prev = todos[idx - 7:idx]
+        prev = historico_por_data(dia, todos)
         env = FazendaEnergyEnv(dia, tarifa, CONFIG)
         est = env.reset(soc_inicial=soc_inicial_do_dia(dia, soc, CONFIG["soc_inicial_pct"]))
         hist_dec, n0, t0 = [], len(pol.eventos), time.time()
@@ -93,7 +113,7 @@ def main():
         soc = H[-1]["soc"]
         ev = pol.eventos[n0:]
         on = [h["hora"] for h in H if h["pivo_kw_consumido"] > 1e-6]
-        out["dias"].append({**metricas(H, tarifa, sum(e.latencia_ms for e in ev) / 1000),
+        out["dias"].append({"data": str(data_do_dia(dia).date()), **metricas(H, tarifa, sum(e.latencia_ms for e in ev) / 1000),
                             "pivo": f"{on[0]}-{on[-1]}h" if on else "-",
                             "fallbacks": sum(1 for e in ev if e.fallback),
                             "tokens_in": sum(e.tokens_in for e in ev), "tokens_out": sum(e.tokens_out for e in ev)})

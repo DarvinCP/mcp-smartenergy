@@ -13,6 +13,7 @@ Uso:
 Saída: PROTOCOLO_SAIDA_DIR/semente_piloto.json | semente_completo.json (arquivos novos).
 """
 import json
+import os
 import sys
 import time
 
@@ -32,7 +33,7 @@ from smarty_energy.sa_semente import (
 )
 from smarty_energy.training import treinar
 
-SEEDS = (11, 29, 47, 61, 83)
+SEEDS = tuple(int(x) for x in os.getenv("SEMENTE_SEEDS", "11,29,47,61,83").split(","))
 N_EP = 20_000
 EPS_SEMEADO = 0.3
 EVAL_CADA = 50        # resolução da curva greedy (piloto: o frio converge em ~2000 episódios)
@@ -48,6 +49,12 @@ BRACOS = {
     "sem_margem":     (EPS_SEMEADO, True,  False, False),
     "semente_guiado": (EPS_SEMEADO, True,  True,  True),
 }
+
+# Experimento 3b (alpha menor nos semeados): SEMENTE_ALPHAS="0.05,0.02", SEMENTE_BRACOS="frio,so_semente,..."
+# SEMENTE_SUFIXO="_alpha" evita sobrescrever semente_completo.json. Padrão: alpha de CONFIG, 5 braços.
+ALPHAS = [float(a) for a in os.getenv("SEMENTE_ALPHAS", "").split(",") if a] or [None]
+BRACOS_SEL = [b for b in os.getenv("SEMENTE_BRACOS", "").split(",") if b] or list(BRACOS)
+SUFIXO = os.getenv("SEMENTE_SUFIXO", "")
 
 _CTX = {}      # preenchido antes do pool (fork herda); evita reenviar os DataFrames a cada tarefa
 
@@ -78,10 +85,10 @@ def _greedy(agentes, dias, tarifa, cfg):
 
 
 def _rodar(spec):
-    nome, seed = spec
+    nome, seed, alpha = spec
     eps0, semeado, margem, guiado = BRACOS[nome]
     c = _CTX
-    cfg = ajustar_decay({**CONFIG, "epsilon_inicial": eps0}, N_EP)
+    cfg = ajustar_decay({**CONFIG, "epsilon_inicial": eps0, **({"alpha": alpha} if alpha else {})}, N_EP)
     np.random.seed(seed)
     agentes = construir_agentes(cfg)
     if semeado:
@@ -95,7 +102,7 @@ def _rodar(spec):
                    dias_selecao=c["val"], eval_greedy_cada=EVAL_CADA, avaliar_ep0=True, **kw)
     dur = time.time() - t0
     custo_teste, soc_fim_teste = _greedy(agentes, c["teste"], c["tarifa"], cfg)
-    return {"braco": nome, "seed": seed, "duracao_s": dur, "best_ep": hist["best_ep"],
+    return {"braco": nome, "seed": seed, "alpha": cfg["alpha"], "duracao_s": dur, "best_ep": hist["best_ep"],
             "curva_greedy": hist["curva_greedy"], "custo_teste": custo_teste,
             "soc_fim_bloco_teste": soc_fim_teste, "guia_cobertura_media":
             (float(np.mean(hist["guia_cobertura"])) if hist["guia_cobertura"] else None)}
@@ -135,10 +142,10 @@ def main():
           f"estados semeados {info['aprendibilidade']['n_estados_semeados']}; "
           f"teto de imitação {info['aprendibilidade']['teto_imitacao']['conjunta']:.2f}", flush=True)
     if modo == "piloto":
-        tarefas = [("frio", SEEDS[0])]
+        tarefas = [("frio", SEEDS[0], None)]
     elif modo == "completo":
         x = float(sys.argv[2])
-        tarefas = [(b, s) for b in BRACOS for s in SEEDS]
+        tarefas = [(b, s, a) for a in ALPHAS for b in BRACOS_SEL for s in SEEDS]
     else:
         raise SystemExit(__doc__)
     t0 = time.time()
@@ -159,8 +166,8 @@ def main():
         out["x_pct"] = x
         for r in res:
             r["metricas"] = _metricas_curva(r["curva_greedy"], info["sa_val"], x)
-    (SAIDA_DIR / f"semente_{modo}.json").write_text(json.dumps(out), encoding="utf-8")
-    print("salvo:", SAIDA_DIR / f"semente_{modo}.json")
+    (SAIDA_DIR / f"semente_{modo}{SUFIXO}.json").write_text(json.dumps(out), encoding="utf-8")
+    print("salvo:", SAIDA_DIR / f"semente_{modo}{SUFIXO}.json")
 
 
 if __name__ == "__main__":
