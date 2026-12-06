@@ -67,20 +67,30 @@ def dividir_em_blocos_de_dias(dias) -> list[tuple[int, list]]:
 
 def _sa_bloco(args):
     from . import simulated_annealing as sa
-    primeiro, dias_bloco, tarifa, cfg, primeiro_indice = args
+    indice_inicial, dias_bloco, tarifa, cfg = args
     return sa.otimizar_dias(dias_bloco, tarifa, cfg, propagar_soc=True,
-                            primeiro_indice=primeiro_indice + primeiro, verbose=False)
+                            primeiro_indice=indice_inicial, verbose=False)
 
 
 def otimizar_blocos_em_paralelo(dias, tarifa_24h, cfg, *, workers: int | None = None,
-                                primeiro_indice: int = 0) -> list[dict]:
+                                primeiro_indice: int = 0,
+                                semente_por_data: bool = False) -> list[dict]:
     """SA em cada bloco de `dias`, em paralelo; mesmo resultado de `otimizar_dias`.
 
     Cada bloco começa em `soc_inicial_pct` (coluna `inicio_bloco`) e a semente do dia
     é a do índice global, igual à corrida serial. Sem a coluna, é um único bloco.
+
+    Com `semente_por_data=True` (R16 item 6) o índice da semente é o dia do ano da
+    data do dia (0 = 1º de janeiro), estável entre corridas e entre etapas
+    (treino/validação/teste); `primeiro_indice` é ignorado.
     """
     blocos = dividir_em_blocos_de_dias(dias)
-    tarefas = [(i0, b, tarifa_24h, cfg, primeiro_indice) for i0, b in blocos]
+    if semente_por_data:
+        import pandas as pd
+        inicios = [pd.Timestamp(b[0]["data"].iloc[0]).dayofyear - 1 for _, b in blocos]
+    else:
+        inicios = [primeiro_indice + i0 for i0, _ in blocos]
+    tarefas = [(ini, b, tarifa_24h, cfg) for ini, (_, b) in zip(inicios, blocos)]
     por_bloco = mapear_em_paralelo(_sa_bloco, tarefas, workers)
     return [r for res in por_bloco for r in res]
 

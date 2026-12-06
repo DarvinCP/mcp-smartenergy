@@ -67,6 +67,9 @@ def treinar(
     log=None,
     eval_greedy_cada: int | None = None,
     dias_selecao: list[pd.DataFrame] | None = None,
+    guia: dict | None = None,
+    p_guia=None,
+    avaliar_ep0: bool = False,
 ) -> dict:
     """Treina os três agentes por `cfg['n_episodios']` episódios.
 
@@ -110,6 +113,15 @@ def treinar(
         dias_selecao : dias usados na avaliação de seleção. None = todos.
                       Passe um subconjunto para não selecionar no mesmo conjunto
                       em que os resultados serão reportados.
+        guia         : exploração guiada (R11). dict {estado discreto: (a_arm, a_cons,
+                      a_ger)} com a ação conjunta que o SA mais executou no estado.
+                      None = sem guia (caminho antigo, nenhum sorteio extra).
+        p_guia       : callable ``ep -> probabilidade`` de substituir a ação conjunta
+                      pela do guia. Um sorteio por passo, válido para os 3 agentes;
+                      só é sorteado quando há guia e p_guia(ep) > 0.
+        avaliar_ep0  : avalia e retém a política greedy ANTES do 1º episódio (R16
+                      item 3), para que a semente possa ser o checkpoint escolhido.
+                      Entra em `curva_greedy` como (0, custo) e `best_ep` = 0.
 
     Returns:
         dict de histórico com as chaves: 'rewards', 'custos', 'epsilons'
@@ -159,6 +171,15 @@ def treinar(
                                propagar_soc=True)
         return res["custo_medio_dia_rs"]
 
+    if avaliar_ep0 and eval_greedy_cada:
+        c0 = _custo_greedy()
+        curva_greedy.append((0, c0))
+        best_custo_greedy = c0
+        best_ep = 0
+        best_state = {nome: copy.deepcopy(dict(ag.q_table))
+                      for nome, ag in agentes.items()}
+
+    guia_cobertura = []                 # fração de passos guiados por episódio
     t0 = time.perf_counter()
     for ep in range(n_ep):
         dados_dia = dias[ep % len(dias)]            # sequencial, com wrap-around
@@ -169,11 +190,17 @@ def treinar(
 
         ep_reward = 0.0
         ep_custo  = 0.0
+        pg = float(p_guia(ep)) if (guia is not None and p_guia is not None) else 0.0
+        n_guiados = 0
 
         for _ in range(24):
-            a_arm  = agentes["armazenamento"].agir(s_disc)
-            a_cons = agentes["consumo"].agir(s_disc)
-            a_ger  = agentes["gerente"].agir(s_disc)
+            if pg > 0.0 and np.random.random() < pg and s_disc in guia:
+                a_arm, a_cons, a_ger = guia[s_disc]
+                n_guiados += 1
+            else:
+                a_arm  = agentes["armazenamento"].agir(s_disc)
+                a_cons = agentes["consumo"].agir(s_disc)
+                a_ger  = agentes["gerente"].agir(s_disc)
 
             prox_est, reward, done, info = env.step(a_arm, a_cons, a_ger)
             s2_disc = env.discretizar(prox_est)
@@ -190,6 +217,8 @@ def treinar(
                 tracker.registrar_passo(info, agente=tracker_key)
 
         soc_proximo = env.soc                   # propaga SOC para o próximo dia
+        if guia is not None:
+            guia_cobertura.append(n_guiados / 24.0)
 
         for ag in agentes.values():
             ag.decair_epsilon()
@@ -277,6 +306,7 @@ def treinar(
         # agora com um número que reflete a política que de fato sai do treino.
         "best_custo_med": best_custo_greedy if best_state else None,
         "criterio_selecao": "greedy" if eval_greedy_cada else "nenhum",
+        "guia_cobertura": guia_cobertura if guia is not None else None,
         "curva_greedy": curva_greedy,
         "custo_greedy_ultimo_ep": custo_greedy_final,
         "n_dias_selecao": len(dias_sel),
