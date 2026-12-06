@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 
+from .blocos import soc_inicial_do_dia
 from .config import CONFIG
 from .environment import FazendaEnergyEnv, ESPACO_ESTADOS_TOTAL
 from .agents import AgentesHeuristicos, SemAgente
@@ -110,7 +111,8 @@ def _rodar_mes(dias, rodar_dia, propagar_soc: bool) -> list[list[dict]]:
     resultados: list[list[dict]] = []
     soc = CONFIG["soc_inicial_pct"]
     for dia in dias:
-        hist = rodar_dia(dia, soc if propagar_soc else None)
+        soc_dia = soc_inicial_do_dia(dia, soc, CONFIG["soc_inicial_pct"])
+        hist = rodar_dia(dia, soc_dia if propagar_soc else None)
         resultados.append(hist)
         if propagar_soc and hist:
             soc = hist[-1]["soc"]     # SoC ao fim da hora 23 → início do dia seguinte

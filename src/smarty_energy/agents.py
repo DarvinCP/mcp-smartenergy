@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .blocos import soc_inicial_do_dia
 from .config import (
     CONFIG, N_ACOES_ARMAZENAMENTO, N_ACOES_CONSUMO, N_ACOES_GERENTE,
 )
@@ -320,8 +321,10 @@ def avaliar_politica(escolher, dias, tarifa_24h, *, cfg: dict = CONFIG,
     soc_final    = soc_primeiro
 
     for ep in range(n_dias):
-        env = env_cls(dias[ep % len(dias)], tarifa_24h, cfg)
-        est = env.reset(soc_inicial=soc_proximo)
+        dia = dias[ep % len(dias)]
+        env = env_cls(dia, tarifa_24h, cfg)
+        est = env.reset(soc_inicial=soc_inicial_do_dia(
+            dia, soc_proximo, cfg["soc_inicial_pct"]))
 
         custo_dia = rede_dia = reward_dia = 0.0
         viols = 0

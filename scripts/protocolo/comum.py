@@ -37,6 +37,45 @@ def carregar_split():
     return treino, teste, tarifa
 
 
+SEED_SPLIT = 20251205
+N_TESTE, N_VAL = 92, 30
+
+
+def carregar_split_val():
+    """(treino, val, teste, tarifa) do FEMS FAZ-002 em blocos de até 3 dias (R1, R16).
+
+    243 treino / 30 validação / 92 teste, estratificados por mês, semente fixa. Cada
+    dia leva a coluna `inicio_bloco`; o SOC reinicia em `soc_inicial_pct` em cada
+    bloco (`smarty_energy.blocos.soc_inicial_do_dia`). Não altera `carregar_split`.
+    """
+    from smarty_energy.blocos import dividir_dias
+    from smarty_energy.data_loader import _carregar_fems
+    dias, tarifa = _carregar_fems(str(ROOT / "dados" / "fems_faz_002"), mes=0, id_fazenda="FAZ-002")
+    treino, val, teste = dividir_dias(dias, N_TESTE, N_VAL, SEED_SPLIT)
+    assert (len(treino), len(val), len(teste)) == (243, 30, 92), (len(treino), len(val), len(teste))
+    datas = [set(str(pd.Timestamp(d["data"].iloc[0]).date()) for d in parte)
+             for parte in (treino, val, teste)]
+    assert not (datas[0] & datas[1] or datas[0] & datas[2] or datas[1] & datas[2]), "etapas não disjuntas"
+    return treino, val, teste, tarifa
+
+
+def split_protocolo():
+    """(treino, teste, tarifa, dias_selecao, sufixo) conforme `PROTOCOLO_SPLIT`.
+
+    'legado' (padrão): `carregar_split()` — treino jan–set, teste out–dez, seleção em
+    `treino[::3]`, como nos resultados já gravados. 'blocos': `carregar_split_val()` com
+    seleção na validação; `sufixo` = '_blocos' evita sobrescrever as saídas legadas.
+    """
+    modo = os.getenv("PROTOCOLO_SPLIT", "legado")
+    if modo == "blocos":
+        treino, val, teste, tarifa = carregar_split_val()
+        return treino, teste, tarifa, val, "_blocos"
+    if modo != "legado":
+        raise ValueError(f"PROTOCOLO_SPLIT inválido: {modo!r} (use 'legado' ou 'blocos')")
+    treino, teste, tarifa = carregar_split()
+    return treino, teste, tarifa, treino[::3], ""
+
+
 def metricas(hist, tarifa, t_decisao_s):
     """Métricas de um dia simulado (24 passos de env.historico)."""
     m = metricas_dia(hist)

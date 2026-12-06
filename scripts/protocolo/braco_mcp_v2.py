@@ -17,6 +17,7 @@ import numpy as np
 
 from comum import SAIDA_DIR, carregar_split, metricas, nome_arquivo
 from smarty_energy import mcp_server
+from smarty_energy.blocos import soc_inicial_do_dia
 from smarty_energy.config import BOMBA_HORAS_ON, CONFIG
 from smarty_energy.environment import FazendaEnergyEnv
 from smarty_energy.llm_policy import PoliticaLLM
@@ -80,7 +81,7 @@ def main():
         idx = len(treino) + i
         prev = todos[idx - 7:idx]
         env = FazendaEnergyEnv(dia, tarifa, CONFIG)
-        est = env.reset(soc_inicial=soc)
+        est = env.reset(soc_inicial=soc_inicial_do_dia(dia, soc, CONFIG["soc_inicial_pct"]))
         hist_dec, n0, t0 = [], len(pol.eventos), time.time()
         for _ in range(24):
             mcp_server.definir_estado(estado_rico(env, est, dia, tarifa, prev, hist_dec))

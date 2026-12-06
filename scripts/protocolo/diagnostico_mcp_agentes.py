@@ -8,14 +8,15 @@ import sys
 
 import numpy as np
 
-from comum import carregar_split
+from comum import split_protocolo
 from smarty_energy.agents import AgentesHeuristicos, SemAgente, construir_agentes
 from smarty_energy.config import CONFIG, ajustar_decay
+from smarty_energy.blocos import soc_inicial_do_dia
 from smarty_energy.environment import FazendaEnergyEnv
 from smarty_energy.training import treinar
 
 N = 2
-treino, teste, tarifa = carregar_split()
+treino, teste, tarifa, selecao, _ = split_protocolo()
 dias = teste[:N]
 
 
@@ -23,7 +24,7 @@ def rodar(decidir):
     soc, res = CONFIG["soc_inicial_pct"], []
     for dia in dias:
         env = FazendaEnergyEnv(dia, tarifa, CONFIG)
-        est = env.reset(soc_inicial=soc)
+        est = env.reset(soc_inicial=soc_inicial_do_dia(dia, soc, CONFIG["soc_inicial_pct"]))
         acoes = []
         for _ in range(24):
             a = decidir(env, est)
@@ -61,7 +62,7 @@ mostrar("Regras", rodar(lambda e, s: (h.armazenamento(s), h.consumo(s, h.stress_
 np.random.seed(11)
 cfg = ajustar_decay(CONFIG, 3000)
 ag = construir_agentes(cfg)
-treinar(treino, tarifa, ag, cfg, log=lambda _m: None, dias_selecao=treino[::3])
+treinar(treino, tarifa, ag, cfg, log=lambda _m: None, dias_selecao=selecao)
 mostrar("Agentes", rodar(lambda e, s: tuple(ag[n].agir(e.discretizar(s), explorando=False)
                                              for n in ("armazenamento", "consumo", "gerente"))))
 

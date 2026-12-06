@@ -31,6 +31,7 @@ import math
 import random
 import time
 
+from smarty_energy.blocos import soc_inicial_do_dia
 from smarty_energy.config import N_ACOES_ARMAZENAMENTO
 
 
@@ -957,6 +958,8 @@ def otimizar_dias(dias, tarifa_24h, cfg, *, propagar_soc: bool = True,
     soc = soc_inicial
     t_ini = time.perf_counter()
     for i, dia in enumerate(dias):
+        if propagar_soc:
+            soc = soc_inicial_do_dia(dia, soc, cfg["soc_inicial_pct"])
         rng = random.Random(SA["SEMENTE"] + (primeiro_indice + i) * 1000)
         t0 = time.perf_counter()
         melhor = None

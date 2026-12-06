@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from .agents import avaliar_politica
+from .blocos import soc_inicial_do_dia
 from .config import CONFIG
 from .environment import FazendaEnergyEnv
 
@@ -162,7 +163,8 @@ def treinar(
     for ep in range(n_ep):
         dados_dia = dias[ep % len(dias)]            # sequencial, com wrap-around
         env       = env_cls(dados_dia, tarifa_24h, cfg)
-        est       = env.reset(soc_inicial=soc_proximo)
+        est       = env.reset(soc_inicial=soc_inicial_do_dia(
+            dados_dia, soc_proximo, cfg["soc_inicial_pct"]))
         s_disc    = env.discretizar(est)
 
         ep_reward = 0.0
