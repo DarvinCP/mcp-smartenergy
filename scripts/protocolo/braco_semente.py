@@ -35,6 +35,7 @@ from smarty_energy.training import treinar
 SEEDS = (11, 29, 47, 61, 83)
 N_EP = 20_000
 EPS_SEMEADO = 0.3
+EVAL_CADA = 50        # resolução da curva greedy (piloto: o frio converge em ~2000 episódios)
 P_GUIA_INICIAL, FRACAO_GUIA = 0.5, 0.2
 N_ACOES = {"armazenamento": N_ACOES_ARMAZENAMENTO, "consumo": N_ACOES_CONSUMO,
            "gerente": N_ACOES_GERENTE}
@@ -91,7 +92,7 @@ def _rodar(spec):
                   p_guia=lambda ep: max(0.0, P_GUIA_INICIAL * (1 - ep / (FRACAO_GUIA * N_EP))))
     t0 = time.time()
     hist = treinar(c["treino"], c["tarifa"], agentes, cfg, log=lambda *a, **k: None,
-                   dias_selecao=c["val"], eval_greedy_cada=N_EP // 100, avaliar_ep0=True, **kw)
+                   dias_selecao=c["val"], eval_greedy_cada=EVAL_CADA, avaliar_ep0=True, **kw)
     dur = time.time() - t0
     custo_teste, soc_fim_teste = _greedy(agentes, c["teste"], c["tarifa"], cfg)
     return {"braco": nome, "seed": seed, "duracao_s": dur, "best_ep": hist["best_ep"],
