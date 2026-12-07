@@ -1,0 +1,71 @@
+{
+ "seed": 47,
+ "alpha": 0.01,
+ "criterio": "menor custo greedy na validacao",
+ "custo_val": 72.28371620098626,
+ "custo_teste_q_puro": 68.6369110104999,
+ "sa_val": 69.22822101040866,
+ "sa_teste": 65.33732693904138,
+ "todas": [
+  {
+   "seed": 11,
+   "best_ep": 150,
+   "custo_val": 77.05780145140835,
+   "custo_teste": 72.68430123025571
+  },
+  {
+   "seed": 29,
+   "best_ep": 450,
+   "custo_val": 74.42021976203269,
+   "custo_teste": 69.59260451076652
+  },
+  {
+   "seed": 47,
+   "best_ep": 5800,
+   "custo_val": 72.28371620098626,
+   "custo_teste": 68.6369110104999
+  },
+  {
+   "seed": 61,
+   "best_ep": 50,
+   "custo_val": 75.07098374141238,
+   "custo_teste": 72.1118941442063
+  },
+  {
+   "seed": 83,
+   "best_ep": 6050,
+   "custo_val": 73.7634920020413,
+   "custo_teste": 68.8851637157027
+  },
+  {
+   "seed": 101,
+   "best_ep": 700,
+   "custo_val": 74.33692850484645,
+   "custo_teste": 69.87883159018922
+  },
+  {
+   "seed": 127,
+   "best_ep": 6850,
+   "custo_val": 76.38053660054143,
+   "custo_teste": 72.95277976001653
+  },
+  {
+   "seed": 149,
+   "best_ep": 500,
+   "custo_val": 74.16847267965302,
+   "custo_teste": 70.62485592083478
+  },
+  {
+   "seed": 173,
+   "best_ep": 400,
+   "custo_val": 74.71865746282639,
+   "custo_teste": 70.58137116263518
+  },
+  {
+   "seed": 199,
+   "best_ep": 150,
+   "custo_val": 77.15295195054787,
+   "custo_teste": 72.72911393315432
+  }
+ ]
+}
