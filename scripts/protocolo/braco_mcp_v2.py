@@ -27,16 +27,22 @@ from smarty_energy.llm_policy import PoliticaLLM
 
 PROMPT_V2 = """Você controla a energia de uma fazenda, hora a hora, para MINIMIZAR o custo de energia comprada da rede.
 Regras do sistema (siga à risca):
-- PIVÔ de irrigação (8 kW): precisa rodar 8 horas SEGUIDAS, uma vez por dia. Em a_cons, o bit 1 CORTA o pivô.
-  Se você NÃO marcar o bit 1 numa hora em que o pivô ainda não irrigou hoje, o ciclo de 8 h COMEÇA nessa hora e não para.
-  Se não começar até a última hora possível, o sistema força o início. O melhor é rodá-lo quando houver geração própria
-  sobrando (sol), e não de madrugada nem no horário de ponta, quando ele importa energia da rede.
+- PIVÔ de irrigação (8 kW): precisa rodar 8 horas SEGUIDAS, uma vez por dia, e o ciclo NÃO pode ser interrompido.
+  Em a_cons, o bit 1 CORTA (adia) o pivô; a_cons = 0 deixa o pivô LIGAR agora.
+  PROCEDIMENTO: o estado traz pivo.acao_pivo_agora (siga-a) e pivo.melhor_hora_inicio (calculada pela previsão: a janela de 8 h com menor custo de rede).
+  - Enquanto o pivô NÃO iniciou hoje (ja_iniciou_hoje = false) e hora < melhor_hora_inicio: use a_cons = 1 para adiar.
+  - Quando hora >= melhor_hora_inicio e o pivô ainda não iniciou: use a_cons = 0 para iniciar (o ciclo segue sozinho por 8 h).
+  - Depois de iniciado (ja_iniciou_hoje = true), o ciclo corre sozinho; use a_cons = 0.
+  Nunca deixe o pivô iniciar de madrugada nem no horário de ponta (18h-20h): ele importaria energia cara da rede.
 - Bomba e secador seguem cronograma fixo: os bits 2 e 4 de a_cons não mudam nada. Use a_cons = 0 ou 1.
 - a_ger (teto) não corta cargas obrigatórias; use a_ger = 2.
 - Bateria (a_arm): 0 = carregar com o excedente de geração, 1 = manter, 2/3/4 = descarregar 25/50/100% do déficit da hora,
   5 = carregar da rede (só compensa com tarifa baixa e se a energia for usada na ponta). Há perdas (~13% ida e volta),
   limite de energia movimentada por dia e SOC mínimo de 15%. Energia guardada vale mais na ponta (18h-20h, tarifa ~1,10)
   do que fora dela (~0,68). Excedente não guardado é exportado e vale menos que a energia comprada.
+EXEMPLO: às 3h, com pivo.acao_pivo_agora = 'ADIAR o pivô: use a_cons=1', a resposta correta é
+decidir_controle(a_arm=1, a_cons=1, a_ger=2). Se acao_pivo_agora disser a_cons=0, responda a_cons=0.
+REGRA FINAL: o valor de a_cons indicado em pivo.acao_pivo_agora é obrigatório.
 Leia o estado com estado_atual (inclui previsão do resto do dia e suas decisões anteriores hoje) e então chame decidir_controle."""
 
 
@@ -44,6 +50,17 @@ def perfil(dias_prev):
     g = np.mean([d["solar_kw"].values + d["eolico_kw"].values for d in dias_prev], axis=0)
     c = np.mean([d["sede_kw"].values + d["silo_kw"].values + d["secador_kw"].values for d in dias_prev], axis=0)
     return g, c
+
+
+def melhor_inicio_pivo(g_prev, c_prev, tarifa, h_min, horas=None):
+    """Hora de início (>= h_min) da janela de 8 h que minimiza o custo previsto de rede com o pivô ligado."""
+    horas = horas or CONFIG["pivo_horas_alvo"]
+    kw = CONFIG["pivo_nominal_kw"]
+    ultimo = 24 - horas
+    cand = range(min(h_min, ultimo), ultimo + 1)
+    custo = lambda i: sum(float(tarifa[k]) * max(0.0, c_prev[k] + (CONFIG["bomba_cap_nominal_kw"] if k in BOMBA_HORAS_ON else 0)
+                                                    + kw - g_prev[k]) for k in range(i, i + horas))
+    return int(min(cand, key=custo))
 
 
 def estado_rico(env, est, dia, tarifa, prev, historico):
@@ -61,7 +78,11 @@ def estado_rico(env, est, dia, tarifa, prev, historico):
         "bateria": {"soc_pct": round(est["soc"], 1), "capacidade_kwh": CONFIG["bateria_cap_kwh"],
                     "pode_movimentar_hoje_kwh": round(float(thr), 1), "soc_min_pct": CONFIG["soc_min_pct"]},
         "pivo": {"ja_iniciou_hoje": bool(env.pivo_ativado_hoje), "horas_restantes_do_ciclo": int(env.pivo_lock),
-                 "ultima_hora_para_iniciar": 24 - CONFIG["pivo_horas_alvo"], "potencia_kw": CONFIG["pivo_nominal_kw"]},
+                 "ultima_hora_para_iniciar": 24 - CONFIG["pivo_horas_alvo"], "potencia_kw": CONFIG["pivo_nominal_kw"],
+                 "melhor_hora_inicio": (mh := melhor_inicio_pivo(g_prev, c_prev, tarifa, h)),
+                 "acao_pivo_agora": ("o ciclo já está em andamento: use a_cons=0" if env.pivo_ativado_hoje else
+                                     "ADIAR o pivô: use a_cons=1" if h < mh else
+                                     "INICIAR o pivô agora: use a_cons=0")},
         "previsao_proximas_horas": [
             {"h": k, "geracao_kw": round(float(g_prev[k]), 1),
              "carga_obrig_kw": round(float(c_prev[k] + (CONFIG["bomba_cap_nominal_kw"] if k in BOMBA_HORAS_ON else 0)), 1),

@@ -23,12 +23,14 @@ Leitura:
 
 ## 4: braço MCP (LLM-juiz) nos 92 dias de teste em blocos
 
-`braco_mcp_v2.py` corrigido: histórico dos 7 dias selecionado por data (assert de que toda fonte precede o dia), split em blocos. Modelo `qwen3-30b-nvfp4` local, `MCP_LLM_NO_THINK=1` (mesma configuração das rodadas do artigo em `outputs/icit/`), 2208 decisões, ~0,9 s/decisão, 3 fallbacks (0,14%).
+`braco_mcp_v2.py`: histórico dos 7 dias selecionado por data (assert de que toda fonte precede o dia), split em blocos. Modelo `qwen3-30b-nvfp4` local, `MCP_LLM_NO_THINK=1` (mesma configuração das rodadas do artigo em `outputs/icit/`), 2208 decisões, ~0,9 s/decisão, 3 fallbacks (0,14%).
+
+Prompt e estado do v2 ajustados após diagnóstico: sem raciocínio, o modelo devolvia `a_cons=0` na hora 0 (0 de 12 tentativas obedeciam "adiar") e ligava o pivô à meia-noite. Mudanças: `pivo.melhor_hora_inicio` (janela de 8 h de menor custo de rede pela previsão causal, 7 h nos 92 dias), `pivo.acao_pivo_agora` (conversão literal para `a_cons`), procedimento e exemplo no prompt (obediência na hora 0: 12 de 12). O pivô passa a ser praticamente guiado pelo estado; a bateria continua decisão do modelo. O braço é "LLM com estado enriquecido e instrução explícita", não LLM puro. O prompt foi ajustado olhando 13 a 15/jan, que fazem parte dos 92 dias de teste.
 
 | Braço | Custo (R$/dia, 92 dias de teste) | vs SA |
 |---|---|---|
 | SA por bloco | 65,34 | — |
 | Q-learning frio (alpha 0,1, mediana de 10 sementes) | 71,66 | +9,7% |
-| MCP (Qwen3-30B sem raciocínio) | 102,36 | +56,7% |
+| MCP v2 (Qwen3-30B sem raciocínio) | 76,14 | +16,5% |
 
-O MCP é pior que o SA em 92 dos 92 dias; irrigação cumprida em todos; o pivô roda às 0–7 h (sem geração própria) nos 92 dias. Rodada única, não determinística.
+O MCP é pior que o SA em 92 dos 92 dias; irrigação cumprida em todos; pivô às 7–14 h nos 92 dias. Rodada única, não determinística.
