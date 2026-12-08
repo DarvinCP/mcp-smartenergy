@@ -34,6 +34,7 @@ from .config import (
 )
 from .agents import AgenteFinanceiro
 from .battery import BatteryFlow, BatteryModel
+from .pedidos import PedidoUsuario, validar_pedido
 
 # Dimensões da discretização do estado — FONTE ÚNICA (ver docstring do módulo).
 # (bucket_hora, bucket_soc, bucket_solar, bucket_stress, meta_sec, bucket_bomba)
@@ -50,7 +51,15 @@ STATE_ENCODING_VERSION = 2
 
 class FazendaEnergyEnv:
 
-    def __init__(self, dados_dia: pd.DataFrame, tarifa_24h: np.ndarray, cfg: dict = CONFIG):
+    def __init__(self, dados_dia: pd.DataFrame, tarifa_24h: np.ndarray, cfg: dict = CONFIG,
+                 pedido: PedidoUsuario | None = None):
+        # Pedido do usuário que dispensa regras operacionais (R-PIVO/R-BOMBA). Opcional e desligado por padrão;
+        # exige confirmação explícita do usuário (ver pedidos.py).
+        if pedido is not None:
+            validar_pedido(pedido)
+        self.pivo_dispensado = bool(pedido and pedido.pivo_dispensado)
+        self.bomba_horas_on = (frozenset(pedido.bomba_horas)
+                               if pedido and pedido.bomba_horas is not None else BOMBA_HORAS_ON)
         self.dados  = dados_dia.reset_index(drop=True)
         self.tarifa = tarifa_24h
         self.cfg    = cfg
@@ -188,7 +197,9 @@ class FazendaEnergyEnv:
         cabe_janela   = self.hora + horas_alvo <= 24    # ainda cabem 8h a partir de agora
         ultima_janela = self.hora + horas_alvo == 24    # última hora possível para iniciar
         pivo_em_lock = self.pivo_lock > 0
-        if pivo_em_lock:
+        if self.pivo_dispensado:
+            c_pivo = True                           # pedido confirmado do usuário: sem ciclo de pivô hoje
+        elif pivo_em_lock:
             c_pivo = False
             self.pivo_lock -= 1
         elif not self.pivo_ativado_hoje and cabe_janela and (not c_pivo or ultima_janela):
@@ -208,7 +219,7 @@ class FazendaEnergyEnv:
         # ║ Horas ON: 3-4, 9-10, 15-16, 21-22 (BOMBA_HORAS_ON).     ║
         # ║ Ação do agente é ignorada — sem espaço para violação.   ║
         # ╚═════════════════════════════════════════════════════════╝
-        c_bomba = self.hora not in BOMBA_HORAS_ON
+        c_bomba = self.hora not in self.bomba_horas_on
         if not c_bomba:
             cap_nom = max(cap_nom, cfg["bomba_cap_nominal_kw"])
             self.bomba_total_h += 1

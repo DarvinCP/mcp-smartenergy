@@ -27,13 +27,14 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from smarty_energy import mcp_server
 from smarty_energy.config import CONFIG
 from smarty_energy.evaluation import rodar_llm
-from smarty_energy.llm_policy import SYSTEM_PROMPT, PoliticaLLM, RespostaDecisor
+from smarty_energy.llm_policy import SYSTEM_PROMPT, PoliticaLLM, RespostaDecisor, extrair_acoes_texto
 
 N_DIAS = int(sys.argv[1]) if len(sys.argv) > 1 else 92
 MODELO = sys.argv[2] if len(sys.argv) > 2 else os.getenv("MCP_LLM_MODEL", "gpt-5.4-mini")
 BASE_URL = os.getenv("MCP_LLM_BASE_URL", "https://api.openai.com/v1")
 CHAVE = os.getenv("MCP_LLM_API_KEY") or dotenv_values(ROOT / ".env").get("OPENAI_API_KEY") or "local"
 TIMEOUT = float(os.getenv("MCP_LLM_TIMEOUT", "300"))
+RECUPERAR_TEXTO = False   # opt-in (braco_juiz): aceita a decisão escrita como texto quando não há tool call
 EXTRA = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}} if os.getenv("MCP_LLM_NO_THINK") == "1" else {}
 client = openai.OpenAI(base_url=BASE_URL, api_key=CHAVE, timeout=TIMEOUT)
 
@@ -80,6 +81,14 @@ async def _decidir_async() -> RespostaDecisor:
                 for c in calls]
         msgs.append(assistente)
         if not calls:
+            if RECUPERAR_TEXTO:       # o modelo escreveu "decidir_controle(...)" como texto: registra pela mesma ferramenta
+                a = extrair_acoes_texto(msg.content)
+                if a is not None:
+                    r = await _sessao.call_tool("decidir_controle", arguments=dict(zip(("a_arm", "a_cons", "a_ger"), a)))
+                    if not r.isError:
+                        d = mcp_server.ultima_decisao()
+                        return RespostaDecisor(acoes=(d["a_arm"], d["a_cons"], d["a_ger"]), tokens_in=tin,
+                                               tokens_out=tout, erro="texto_recuperado")
             return RespostaDecisor(acoes=None, tokens_in=tin, tokens_out=tout, erro="sem_tool_call")
         for tc in calls:
             try:

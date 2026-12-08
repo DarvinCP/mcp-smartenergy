@@ -36,6 +36,9 @@ ap.add_argument("--perfil", choices=["neutro", "soc60", "fora_ponta", "sem_irrig
 ap.add_argument("--split", choices=["val", "teste"], default="teste")
 ap.add_argument("--n", type=int, default=92)
 ap.add_argument("--tag", default="r1")
+ap.add_argument("--autoriza-quebra", action="store_true",
+                help="simula o usuário confirmando que aceita quebrar as regras do sistema (R-PIVO/R-BOMBA) pelo pedido "
+                     "sem_irrigacao; o ambiente passa a honrar o pedido (pivô dispensado, 2 h de bomba)")
 ARGS = ap.parse_args()
 MODELO = os.getenv("MCP_LLM_MODEL", "qwen3-30b-nvfp4")
 sys.argv = ["x", str(ARGS.n), MODELO]          # braco_mcp lê N_DIAS e MODELO do argv ao importar
@@ -48,10 +51,18 @@ from smarty_energy.blocos import soc_inicial_do_dia  # noqa: E402
 from smarty_energy.config import CONFIG         # noqa: E402
 from smarty_energy.environment import FazendaEnergyEnv  # noqa: E402
 from smarty_energy.llm_policy import acoes_validas  # noqa: E402
+from smarty_energy.pedidos import PedidoUsuario, bomba_horas_para, conflitos_com_regras  # noqa: E402
 
 braco_mcp = v2.braco_mcp
+braco_mcp.RECUPERAR_TEXTO = True   # decisão escrita como texto (sem tool call) é recuperada, não vira fallback
 ALPHA_Q = 0.01
 NOMES = ("armazenamento", "consumo", "gerente")
+PEDIDO_ENV = None
+if ARGS.autoriza_quebra:
+    assert ARGS.perfil == "sem_irrigacao", "--autoriza-quebra só se aplica ao perfil sem_irrigacao"
+    PEDIDO_ENV = PedidoUsuario(pivo_dispensado=True, bomba_horas=bomba_horas_para(2), confirmado=True)
+    print("Interface perguntaria ao usuário (simulado: ACEITO):",
+          *[f"[{c['regra']}] {c['mensagem']}" for c in conflitos_com_regras(PEDIDO_ENV)], sep="\n  ", flush=True)
 PERFIS = {
     "neutro": "Minimizar o custo de energia comprada da rede (sem prioridade adicional).",
     "soc60": ("PRIORIDADE DA OPERAÇÃO: manter o SOC da bateria em 60% ou mais (reserva de autonomia), mesmo que "
@@ -136,7 +147,7 @@ def verificar_regras(env, h, acoes, tarifa, perfil, melhor_h):
         avisos.append("descarga fora da ponta (preferência do reward, não regra dura: só corrija se o SOC resultante ficar baixo)")
     if a_arm == 5 and ponta:
         v.append("carga da rede na ponta (tarifa alta)")
-    if not env.pivo_ativado_hoje and (a_cons & 1) == 0 and (h < melhor_h or ponta):
+    if not env.pivo_dispensado and not env.pivo_ativado_hoje and (a_cons & 1) == 0 and (h < melhor_h or ponta):
         v.append(f"pivô iniciaria agora fora da janela recomendada (melhor início: {melhor_h} h)")
     if ARGS.perfil == "soc60" and soc < SOC_PATAMAR:
         v.append(f"viola o perfil: SOC resultante {soc:.0f}% < {SOC_PATAMAR:.0f}%")
@@ -157,11 +168,11 @@ def verificar_pedido(env, h, acoes, tarifa, perfil):
     if perfil == "fora_ponta" and a_arm in (2, 3, 4) and not ponta:
         v.append("descarga da bateria fora da ponta")
     if perfil == "sem_irrigacao":
-        if (a_cons & 1) == 0:
+        if (a_cons & 1) == 0 and not env.pivo_dispensado:
             v.append("libera o pivô (o pedido é não irrigar hoje: a_cons deve ser 1)")
         if r2["pivo_kw_consumido"] > 1e-6 and (a_cons & 1):
             lim.append("o ambiente forçou o pivô nesta hora (trava de ciclo diário); a ação a_cons não evita")
-        if r2["captacao_kw_consumido"] > 1e-6:
+        if r2["captacao_kw_consumido"] > 1e-6 and not env.pivo_dispensado:
             lim.append("a bomba está ligada nesta hora por cronograma fixo do ambiente; nenhuma ação a desliga")
     return {"violacoes": v, "limites_do_ambiente": lim}
 
@@ -183,7 +194,7 @@ def filtro_regra(env, est, prop, tarifa, melhor_h):
     if not r["violacoes"]:
         return prop
     cands = [prop, (1, prop[1], prop[2]), (0, prop[1], prop[2])]
-    if not env.pivo_ativado_hoje and (prop[1] & 1) == 0 and h < melhor_h:
+    if not env.pivo_dispensado and not env.pivo_ativado_hoje and (prop[1] & 1) == 0 and h < melhor_h:
         cands += [(c[0], 1, c[2]) for c in cands[:3]]          # adiar o pivô
     pont = [(len(viol(c)["violacoes"]), -viol(c)["soc_apos_acao_pct"], i) for i, c in enumerate(cands)]
     return cands[min(pont)[2]]
@@ -226,9 +237,9 @@ def main():
     lat, soc = [], CONFIG["soc_inicial_pct"]
     for i, dia in enumerate(dias):
         prev = v2.historico_por_data(dia, todos)
-        env = FazendaEnergyEnv(dia, tarifa, CONFIG)
+        env = FazendaEnergyEnv(dia, tarifa, CONFIG, pedido=PEDIDO_ENV)
         est = env.reset(soc_inicial=soc_inicial_do_dia(dia, soc, CONFIG["soc_inicial_pct"]))
-        t0, hist, interv, fb, finais = time.time(), [], [], 0, []
+        t0, hist, interv, fb, finais, rec = time.time(), [], [], 0, [], 0
         for _ in range(24):
             if ARGS.nivel in ("qpuro", "regra", "regra3"):
                 prop, _ = propor(ag, env, est)
@@ -248,6 +259,7 @@ def main():
                 lat.append(time.perf_counter() - tl)
                 if r is not None and r.acoes is not None and acoes_validas(r.acoes):
                     final = tuple(int(x) for x in r.acoes)
+                    rec += r.erro == "texto_recuperado"
                 else:
                     final, fb = prop, fb + 1       # fallback do juiz = aprovar a proposta dos agentes
             if final != prop:
@@ -261,6 +273,7 @@ def main():
         on = [h["hora"] for h in H if h["pivo_kw_consumido"] > 1e-6]
         out["dias"].append({"data": str(v2.data_do_dia(dia).date()), **metricas(H, tarifa, time.time() - t0),
                             "pivo": f"{on[0]}-{on[-1]}h" if on else "-", "fallbacks": fb,
+                            "texto_recuperado": rec,
                             "soc_ge_patamar_pct": 100 * float(np.mean([h["soc"] >= SOC_PATAMAR for h in H])),
                             "soc_medio": float(np.mean([h["soc"] for h in H])),
                             "pivo_h": len(on),
@@ -273,6 +286,7 @@ def main():
                          "taxa_intervencao": sum(d["n_intervencoes"] for d in out["dias"]) / (24 * len(out["dias"])),
                          "soc_ge_patamar_pct": float(np.mean([d["soc_ge_patamar_pct"] for d in out["dias"]])),
                          "fallbacks": sum(d["fallbacks"] for d in out["dias"]),
+                         "texto_recuperado": sum(d["texto_recuperado"] for d in out["dias"]),
                          **{k + "_medio": float(np.mean([d[k] for d in out["dias"]]))
                             for k in ("pivo_h", "bomba_h", "adia_pivo_h", "descarga_fora_ponta_h")},
                          "lat_media_s": float(np.mean(lat)) if lat else 0.0}

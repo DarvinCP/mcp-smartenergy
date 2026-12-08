@@ -25,6 +25,7 @@ Eixo 2 do benchmark (custo operacional). Respostas inválidas/erros acionam o
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -37,6 +38,22 @@ from .config import CONFIG, N_ACOES_ARMAZENAMENTO
 ACOES_ARM = tuple(range(N_ACOES_ARMAZENAMENTO))
 ACOES_CONS = tuple(range(8))       # bits: 1=pivo 2=bomba 4=secador (0..7)
 ACOES_GER = (0, 1, 2)              # 0=conservador(20kW) 1=moderado(30kW) 2=liberal(40kW)
+
+
+_RE_ACOES_TEXTO = re.compile(r"decidir_controle\s*\(\s*a_arm\s*=\s*(\d+)\s*,\s*a_cons\s*=\s*(\d+)\s*,\s*a_ger\s*=\s*(\d+)\s*\)")
+
+
+def extrair_acoes_texto(texto):
+    """Recupera (a_arm, a_cons, a_ger) de uma resposta em texto "decidir_controle(a_arm=1, a_cons=0, a_ger=2)".
+
+    Alguns modelos escrevem a chamada como texto em vez de usar a tool call. Devolve a ÚLTIMA ocorrência (a decisão
+    final) ou None se não houver, ou se a tripla estiver fora do espaço de ações (``acoes_validas``).
+    """
+    achados = _RE_ACOES_TEXTO.findall(texto or "")
+    if not achados:
+        return None
+    acoes = tuple(int(x) for x in achados[-1])
+    return acoes if acoes_validas(acoes) else None
 
 
 @dataclass
